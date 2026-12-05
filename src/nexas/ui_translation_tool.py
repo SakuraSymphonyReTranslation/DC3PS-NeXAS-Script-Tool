@@ -113,7 +113,8 @@ def split_string_bytes(raw: bytes):
         return raw, b''
     return raw[:i], raw[i + 1:]
 
-def apply_config_csv(csv_paths, out_patch: str, dry_run: bool = False):
+def apply_config_csv(csv_paths, out_patch: str, dry_run: bool = False, cfg_dir: str = None):
+    src_cfg_dir = cfg_dir or CFG_DIR
     by_file = {}  # filename -> {(row, col): translation}
     total = 0
     for path in csv_paths:
@@ -142,9 +143,9 @@ def apply_config_csv(csv_paths, out_patch: str, dry_run: bool = False):
         if fn in NON_DATU8_FILES:
             print('[LEWATI] %s: format font khusus DC3PS (bukan tabel datu8 standar)' % fn)
             continue
-        src = os.path.join(CFG_DIR, fn)
+        src = os.path.join(src_cfg_dir, fn)
         if not os.path.exists(src):
-            print('[LEWATI] %s tidak ada di %s' % (fn, CFG_DIR))
+            print('[LEWATI] %s tidak ada di %s' % (fn, src_cfg_dir))
             continue
         data = open(src, 'rb').read()
         types, rows = datu8_parse(data)
@@ -220,7 +221,8 @@ def spm_replace_all(data: bytes, mapping: dict, encoding: str):
     out.append(data[last:])
     return b''.join(out), count
 
-def apply_spm_csv(csv_path: str, out_patch: str, dry_run: bool = False):
+def apply_spm_csv(csv_path: str, out_patch: str, dry_run: bool = False, spm_dir: str = None):
+    src_spm_dir = spm_dir or SPM_DIR
     mapping = {}
     with open(csv_path, 'r', encoding='utf-8-sig', newline='') as f:
         for r in csv.DictReader(f):
@@ -233,7 +235,7 @@ def apply_spm_csv(csv_path: str, out_patch: str, dry_run: bool = False):
         return
 
     stats = {'same': 0, 'sjis': 0, 'skip': 0, 'nf': 0}
-    files = sorted(glob.glob(os.path.join(SPM_DIR, '*.spm')))
+    files = sorted(glob.glob(os.path.join(src_spm_dir, '*.spm')))
     for fn in files:
         data = open(fn, 'rb').read()
         utf8 = spm_detect_utf8(data)
@@ -344,15 +346,16 @@ TEXT_HINT_RE = re.compile(
     r'|config|tab|extrainfo|eventname|charaname|messagewindow|systembar|name)', re.I)
 STATE_SUFFIX_RE = re.compile(r'_(ov|on|off|over|l|s|u|d|a|b)$', re.I)
 
-def png_candidates():
+def png_candidates(spm_dir: str = None):
     """Daftar PNG System yang diduga mengandung teks UI (heuristik nama file)."""
+    src_spm_dir = spm_dir or SPM_DIR
     out = []
     try:
         from PIL import Image
         has_pil = True
     except ImportError:
         has_pil = False
-    for path in sorted(glob.glob(os.path.join(SPM_DIR, '*.png'))):
+    for path in sorted(glob.glob(os.path.join(src_spm_dir, '*.png'))):
         name = os.path.basename(path)
         stem = os.path.splitext(name)[0]
         core = STATE_SUFFIX_RE.sub('', stem)
@@ -381,8 +384,9 @@ def png_candidates():
                     'reasons': '; '.join(reasons), 'priority': priority})
     return out
 
-def audit_png(out_dir: str):
-    cands = png_candidates()
+def audit_png(out_dir: str, spm_dir: str = None):
+    os.makedirs(out_dir, exist_ok=True)
+    cands = png_candidates(spm_dir=spm_dir)
     csv_path = os.path.join(out_dir, 'png_text_audit.csv')
     with open(csv_path, 'w', newline='', encoding='utf-8-sig') as f:
         w = csv.writer(f)
@@ -414,9 +418,9 @@ def audit_png(out_dir: str):
         f.write(doc)
     print('[OK] galeri review -> %s' % html_path)
 
-def export_png(work_dir: str):
-    cands = png_candidates()
-    src_dir = os.path.join(work_dir, 'src')
+def export_png(work_dir: str, spm_dir: str = None, export_src_dir: str = None):
+    cands = png_candidates(spm_dir=spm_dir)
+    src_dir = export_src_dir or os.path.join(work_dir, 'src')
     os.makedirs(src_dir, exist_ok=True)
     ok = fail = 0
     for c in cands:
@@ -456,9 +460,10 @@ def export_png(work_dir: str):
         print('[!] %d PNG gagal diekspor (file terkunci program lain?)' % fail)
     print('     Panduan: %s' % guide)
 
-def pack_png_to_patch(edited_dir: str, out_patch: str, log=print) -> dict:
+def pack_png_to_patch(edited_dir: str, out_patch: str, log=print, spm_dir: str = None) -> dict:
     """Kemas PNG hasil edit (edited_dir) ke out_patch/romfs/System dengan analisa
     IHDR asli + konversi format otomatis. Return statistik {'packed','converted','skipped','errors'}."""
+    src_spm_dir = spm_dir or SPM_DIR
     result = {'packed': 0, 'converted': 0, 'skipped': 0, 'errors': []}
     try:
         from PIL import Image
@@ -468,7 +473,7 @@ def pack_png_to_patch(edited_dir: str, out_patch: str, log=print) -> dict:
         return result
     for path in sorted(glob.glob(os.path.join(edited_dir, '*.png'))):
         name = os.path.basename(path)
-        orig = os.path.join(SPM_DIR, name)
+        orig = os.path.join(src_spm_dir, name)
         if not os.path.exists(orig):
             log('[LEWATI] %s bukan file System yang dikenal' % name)
             result['skipped'] += 1
@@ -534,11 +539,13 @@ def pack_png(work_dir: str, out_patch: str):
     pack_png_to_patch(edited_dir, out_patch)
 
 # ============================================================ extract
-def extract_all(out_dir: str):
+def extract_all(out_dir: str, spm_dir: str = None, cfg_dir: str = None):
+    src_spm_dir = spm_dir or SPM_DIR
+    src_cfg_dir = cfg_dir or CFG_DIR
     os.makedirs(out_dir, exist_ok=True)
     # 1) SPM: string unik
     spm_strings = {}
-    for fn in sorted(glob.glob(os.path.join(SPM_DIR, '*.spm'))):
+    for fn in sorted(glob.glob(os.path.join(src_spm_dir, '*.spm'))):
         data = open(fn, 'rb').read()
         utf8 = spm_detect_utf8(data)
         run_re = UTF8_RUN if utf8 else SJIS_RUN
@@ -564,7 +571,7 @@ def extract_all(out_dir: str):
     with open(out2, 'w', newline='', encoding='utf-8-sig') as f:
         w = csv.writer(f)
         w.writerow(['file', 'row_index', 'column', 'japanese_text', 'indonesian_translation'])
-        for path in sorted(glob.glob(os.path.join(CFG_DIR, '*.datu8'))):
+        for path in sorted(glob.glob(os.path.join(src_cfg_dir, '*.datu8'))):
             name = os.path.basename(path)
             if name in NON_DATU8_FILES:
                 print('[LEWATI] %s: bukan tabel datu8 standar (font config khusus DC3PS)' % name)

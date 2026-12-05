@@ -51,15 +51,16 @@ CSV_PATH = os.path.join('scratch', 'exefs_messages.csv')
 DEFAULT_ROWS = [
     ('番をロードしました', ' dimuat', 'QUICK 1番をロードしました -> QUICK 1 dimuat'),
     ('をロードしました', ' dimuat', 'pesan load umum'),
-    ('番をロードしています', ' dimuat', 'varian sedang memuat slot'),
-    ('をロードしています', ' dimuat', 'varian sedang memuat'),
+    ('番をロードしています', ' sedang dimuat', 'varian sedang memuat slot'),
+    ('をロードしています', ' sedang dimuat', 'varian sedang memuat'),
     ('ロードしました', ' dimuat', 'potongan pendek fallback'),
-    ('ロードしています', ' dimuat', 'potongan pendek varian'),
+    ('ロードしています', ' sedang dimuat', 'potongan pendek varian'),
     ('番をセーブしました', ' disimpan', 'QUICK 1番をセーブしました -> QUICK 1 disimpan'),
     ('をセーブしました', ' disimpan', 'pesan save umum'),
-    ('をセーブしています', ' disimpan', 'varian sedang menyimpan'),
+    ('をセーブしています', ' sedang disimpan', 'varian sedang menyimpan'),
     ('セーブしました', ' disimpan', 'potongan pendek fallback'),
-    ('セーブしています', ' disimpan', 'potongan pendek varian'),
+    ('セーブしています', ' sedang disimpan', 'potongan pendek varian'),
+    ('番にはセーブされていません', ' belum ada data', 'SLOT N belum ada data'),
     ('オートセーブしました', ' auto-save', 'auto save selesai'),
     ('オートセーブしています', ' auto-save', 'sedang auto save'),
     ('の選択肢にジャンプしました', ' dilompati', 'lompat ke pilihan N selesai (13 huruf)'),
@@ -79,6 +80,31 @@ DEFAULT_ROWS = [
     ('移動しました', ' dipindah', 'pindah/tukar data save'),
     ('データがありません', ' tidak ada data', 'slot kosong'),
     ('を読み込みました', ' dimuat', 'varian formal memuat'),
+    ('セーブデータがありません', 'Tidak ada data save', 'info slot kosong'),
+    ('タイトルでは使用できません', 'Tak bisa di layar Title', 'pesan batasan di title'),
+    ('選択肢では使用できません', 'Tak bisa saat pilihan', 'pesan batasan di pilihan'),
+    ('選択肢ではジャンプできません', 'Tak bisa lompat di pilihan', 'pesan batasan lompat'),
+    ('未読文はジャンプできません', 'Teks baru tak bisa lompat', 'pesan batasan belum dibaca'),
+    ('未読文はスキップできません', 'Teks baru tak bisa skip', 'pesan batasan skip'),
+    ('ここには戻れません', 'Tak bisa kembali', 'pesan batasan mundur'),
+    ('これ以上戻れません', 'Tak bisa mundur', 'pesan batasan mundur'),
+    ('これ以上スクロールできません', 'Tak bisa gulir lebih jauh', 'pesan batas gulir'),
+    ('クリアしないと使用できません', 'Tamatkan dulu utk memakai', 'info unlock setelah clear'),
+    ('フルスクリーンモードでは変更できません', 'Tak bisa diubah saat layar penuh', 'batasan fullscreen'),
+    ('このデータは保護されています', 'Data ini dilindungi', 'pesan proteksi data'),
+    ('このデータの保護は解除できません', 'Proteksi data tak bisa dilepas', 'pesan proteksi data'),
+    ('バックログが存在しません', 'Backlog tidak tersedia', 'info backlog kosong'),
+    ('ボイスがありません', 'Tidak ada voice', 'info voice kosong'),
+    ('一度も見たことがないイベントです', 'Event belum pernah ditonton', 'info event'),
+    ('一度も見たことがないシーンです', 'Adegan belum pernah ditonton', 'info adegan'),
+    ('一度も聞いたことがない曲です', 'Lagu belum pernah didengar', 'info musik'),
+    ('一度も見たことがないＣＧです', 'CG belum pernah dilihat', 'info CG'),
+    ('最低１文字は入力してください', 'Masukkan minimal 1 karakter', 'error input kosong'),
+    ('プレイヤー名を入力してください', 'Silakan masukkan nama pemain', 'prompt nama pemain'),
+    ('コメントを入力してください', 'Silakan masukkan komentar', 'prompt komentar'),
+    ('削除するデータを選択してください', 'Pilih data yg akan dihapus', 'prompt hapus data'),
+    ('オートモード・スキップモード中は@n本体の設定で自動スリープ機能が@n動作しないようになります。', 'Saat mode Auto / mode Skip,@nfitur sleep otomatis konsol@ntidak akan berjalan.', 'pesan info auto/skip sleep'),
+    ('データは@n保護されています@n（データの上書き、移動、@n削除、編集は行えません）', 'Data ini@ndilindungi@n(tidak dapat menimpa,@nmemindah, hapus, edit)', 'pesan proteksi data utuh'),
 ]
 
 
@@ -202,7 +228,8 @@ def nso_parse(data: bytes):
                      'size': size, 'comp_size': comp_size if compressed else size,
                      'compressed': compressed})
     bss_size = struct.unpack_from('<I', data, 0x3C)[0]
-    return {'flags': flags, 'segs': segs, 'bss_size': bss_size}
+    build_id = data[0x40:0x60]
+    return {'flags': flags, 'segs': segs, 'bss_size': bss_size, 'build_id': build_id}
 
 
 def nso_decompress(data: bytes):
@@ -235,6 +262,8 @@ def nso_build_uncompressed(img: bytes, info: dict) -> bytes:
         if fo % 0x10:
             fo += 0x10 - (fo % 0x10)
     struct.pack_into('<I', hdr, 0x3C, info['bss_size'])
+    if info.get('build_id'):
+        hdr[0x40:0x60] = info['build_id']
     return bytes(hdr[:fo])
 
 
@@ -392,6 +421,33 @@ def write_guide(work_dir: str):
     return p
 
 
+def scan_dump(dump_dir: str, csv_path: str, log=print) -> int:
+    img, is_nso, info, path = load_main_image(dump_dir, log=log)
+    if img is None:
+        log('[ERROR] Tidak menemukan main/main.bin/main.elf di %s' % dump_dir)
+        return 1
+    rows = _load_csv(csv_path)
+    log('File   : %s (%.1f MB)%s' % (path, os.path.getsize(path) / 1048576,
+                                      '  [NSO ter-dekompresi otomatis]' if is_nso else ''))
+    if is_nso:
+        for s in info['segs']:
+            log('   seg %-6s mem=0x%X size=0x%X %s' % (s['name'], s['mem_off'], s['size'],
+                                                        '(lz4)' if s['compressed'] else ''))
+    log('CSV    : %s (%d entri)' % (csv_path, len(rows)))
+    hits = find_hits(img, [(jp, idn) for jp, idn, _k in rows])
+    if not hits:
+        log('[TIDAK KETEMU] Tidak ada string dari CSV di dump ini.')
+        return 1
+    log('Ditemukan %d lokasi (offset pada image ter-dekompresi):' % len(hits))
+    for h in hits[:25]:
+        tr = next((i for jp, i, _k in rows if jp == h['term']), '')
+        status = 'TERJEMAHAN: %r' % tr if tr else '(kosong)'
+        log('  offset 0x%08X [%s] kunci=%r  %s' % (h['offset'], h['enc'], h['term'], status))
+    if len(hits) > 25:
+        log('  ... (%d lokasi lainnya tidak ditampilkan)' % (len(hits) - 25))
+    return 0
+
+
 def cmd_scan():
     img, is_nso, info, path = load_main_image()
     if img is None:
@@ -486,38 +542,6 @@ def main():
         print('PANDUAN isi CSV: %s' % os.path.join(os.path.dirname(CSV_PATH) or '.',
                                                   'exefs_messages_BACA_SAYA.txt'))
         sys.exit(0 if n >= 0 else 1)
-    else:
-        print(__doc__)
-        sys.exit(1)
-
-
-def cmd_apply():
-    res = patch_dump(DUMP_DIR, CSV_PATH, OUT_DIR)
-    if not res['ok']:
-        return 1
-    print()
-    print('CARA PASANG (pilih salah satu):')
-    print('  Eden/emulator : salin sebagai %APPDATA%\\eden\\exefs\\010041601B544000\\main')
-    print('  Ryujinx       : Options -> Manage Mods -> ExeFS -> pilih file main ini')
-    print('  Atmosphere    : atmosphere/exefs/010041601B544000/main')
-    print()
-    print('INGAT: file main hasil patch = kode berhak cipta. JANGAN dibagikan/upload.')
-    return 0
-
-
-def main():
-    cmd = sys.argv[1] if len(sys.argv) > 1 else 'scan'
-    ensure_csv()
-    if cmd == 'scan':
-        sys.exit(cmd_scan())
-    elif cmd == 'apply':
-        sys.exit(cmd_apply())
-    elif cmd == 'csv':
-        print('CSV terjemahan: %s' % CSV_PATH)
-        print('(buka & edit kolom indonesian_translation secara manual)')
-        sys.exit(0)
-    elif cmd == 'discover':
-        sys.exit(0 if discover_to_csv(DUMP_DIR, CSV_PATH) or True else 1)
     else:
         print(__doc__)
         sys.exit(1)

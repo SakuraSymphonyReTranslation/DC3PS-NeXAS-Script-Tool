@@ -62,10 +62,15 @@ def default_video() -> Path | None:
 
 
 def install_edem(patch_romfs: Path, log=print) -> bool:
-    eden_root = Path(os.environ.get('APPDATA', '')) / 'eden' / 'load' / TID / MOD_NAME / 'romfs'
-    if not (Path(os.environ.get('APPDATA', '')) / 'eden').exists():
+    eden_base = Path(os.environ.get('APPDATA', '')) / 'eden'
+    if not eden_base.exists():
         log('[LEWATI] Emulator Eden tidak terdeteksi (%APPDATA%/eden).')
         return False
+    load_tid = eden_base / 'load' / TID
+    if (load_tid / 'romfs' / 'romfs').is_dir():
+        eden_root = load_tid / 'romfs' / 'romfs'
+    else:
+        eden_root = load_tid / MOD_NAME / 'romfs'
     eden_root.mkdir(parents=True, exist_ok=True)
     shutil.copytree(patch_romfs, eden_root, dirs_exist_ok=True)
     n = sum(len(f) for _r, _d, f in os.walk(eden_root))
@@ -174,6 +179,19 @@ def build(args) -> int:
         else:
             print('[LEWATI] UI PNG : %s tidak ada / kosong (audit-png -> export-png -> edit)' % edited)
 
+        # Pastikan replaytitle.spm & BGM .spm hasil build judul ikut terpasang bersama PNG-nya
+        for stage_sub in ('scenario_title_out', 'bgm_title_out'):
+            st_dir = BASE / 'scratch' / stage_sub
+            if not st_dir.is_dir():
+                continue
+            for spm_f in sorted(st_dir.glob('*.spm')):
+                png_ok = any((romfs / 'System' / p.name).is_file() for p in st_dir.glob('*.png'))
+                if png_ok:
+                    (romfs / 'System').mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(spm_f, romfs / 'System' / spm_f.name)
+                    print('[OK]    Judul SPM : %s -> %s' % (spm_f.name, romfs / 'System'))
+                    summary.append('Judul SPM : %s' % spm_f.name)
+
     # ---------- 6. Video lirik OP Indonesia ----------
     if 'video' in only:
         vid = Path(args.video) if args.video else default_video()
@@ -224,12 +242,34 @@ def build(args) -> int:
 
     # ---------- Pasca-proses ----------
     if args.install:
-        install_edem(romfs)
+        custom_eden = getattr(args, 'eden_romfs_dir', None)
+        if custom_eden and str(custom_eden).strip():
+            dst_ed = Path(str(custom_eden).strip())
+            dst_ed.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(romfs, dst_ed, dirs_exist_ok=True)
+            print('[OK] Terpasang ke folder emulator pilihan: %s' % dst_ed)
+        else:
+            install_edem(romfs)
+    extra_raw = getattr(args, 'extra_out', None) or ''
+    if extra_raw and romfs.is_dir():
+        items = extra_raw.split(';') if isinstance(extra_raw, str) else list(extra_raw)
+        for raw_d in items:
+            s = str(raw_d).strip()
+            if not s:
+                continue
+            d = Path(s)
+            dst_romfs = d if d.name.lower() == 'romfs' else (d / 'romfs')
+            dst_romfs.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(romfs, dst_romfs, dirs_exist_ok=True)
+            print('[Ekstra] Patch romfs disalin -> %s' % dst_romfs)
     if args.zip:
         print('[...] Membuat 3 paket ZIP rilis (Atmosphere / Emulator / Ryujinx)...')
-        subprocess.run([sys.executable, str(BASE / 'build_release_packages.py')], check=False)  # wrapper root
+        subprocess.run(
+            [sys.executable, str(BASE / 'build_release_packages.py'), '--source', str(romfs), '--out-dir', str(BASE)],
+            check=False,
+        )  # wrapper root
         zip_translation_patch(patch)
-    if args.install or args.zip:
+    if args.install or args.zip or extra_raw:
         print()
     print('Selesai. Patch siap dipasang (LayeredFS: atmosphere/contents, load/, atau mods/contents).')
     return 0
@@ -258,6 +298,10 @@ def main():
                    help='CSV terjemahan pesan info ExeFS')
     p.add_argument('--exefs-out', default=str(BASE / 'scratch' / 'exefs_patch'),
                    help='folder output main hasil patch ExeFS')
+    p.add_argument('--extra-out', default='',
+                   help='folder tambahan tujuan salinan romfs patch (pisah ;)')
+    p.add_argument('--eden-romfs-dir', default='',
+                   help='override folder romfs emulator untuk --install')
     args = p.parse_args()
     sys.exit(build(args))
 
